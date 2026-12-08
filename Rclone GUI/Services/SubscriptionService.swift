@@ -60,25 +60,25 @@ public final class SubscriptionService: ObservableObject {
     /// l'essai local expire, pour faire apparaître le paywall sans relancer l'app.
     private var trialExpiryTask: Task<Void, Never>?
 
+    /// Snapshot utilisé pour les builds compilés depuis les sources (MPL-2.0) :
+    /// accès complet permanent sans paywall StoreKit ni essai limité à 7 jours.
+    private static var selfBuiltUnlockedSnapshot: SubscriptionSnapshot {
+        SubscriptionSnapshot(
+            entitlement: .active,
+            productID: SubscriptionProductID.lifetime,
+            expirationDate: nil
+        )
+    }
+
     private init() {
-        // On part du dernier snapshot persisté (si présent) pour éviter
-        // un faux paywall flash au boot. La vraie résolution arrive juste
-        // après via refreshEntitlements().
-        self.snapshot = AppGroup.readSubscription() ?? .locked
+        self.snapshot = Self.selfBuiltUnlockedSnapshot
     }
 
     // MARK: - Lifecycle
 
-    /// À appeler une fois au démarrage de l'app (.task racine). Lance la
-    /// résolution initiale et l'écoute des updates StoreKit en arrière-plan.
+    /// À appeler une fois au démarrage de l'app (.task racine).
     public func bootstrap() {
-        // Ancre l'essai gratuit au tout premier lancement (idempotent et
-        // robuste à la réinstallation via Keychain + iCloud KVS). Doit se faire
-        // AVANT refreshEntitlements() pour que le premier snapshot reflète
-        // déjà l'essai en cours et évite tout flash de paywall.
-        TrialStore.startTrialIfNeeded()
         Task { await refreshEntitlements() }
-        startObservingTransactionUpdates()
     }
 
     /// Ré-évalue les entitlements (essai local inclus). À appeler quand l'app
@@ -252,110 +252,19 @@ public final class SubscriptionService: ObservableObject {
     /// puisse gater l'accès sans recharger StoreKit (qui n'est pas disponible
     /// dans toutes les .appex).
     public func refreshEntitlements() async {
-        var bestEntitlement: SubscriptionEntitlement = .none
-        var bestProductID: String?
-        var bestExpiration: Date?
-        // L'achat « à vie » (non-consommable) déverrouille l'app de façon
-        // permanente et prime sur tout abonnement. On le repère pendant
-        // l'itération puis on l'applique après la boucle.
-        var hasLifetime = false
+        localTrialEndDate = nil
+        trialExpiryTask?.cancel()
+        trialExpiryTask = nil
 
-        for await verification in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = verification else { continue }
-            guard SubscriptionProductID.all.contains(transaction.productID) else { continue }
-
-            // Une transaction révoquée (refund Apple) ne compte pas.
-            if transaction.revocationDate != nil { continue }
-
-            // Le lifetime non-consommable n'a ni expiration ni renouvellement :
-            // s'il est présent et non révoqué, il déverrouille définitivement.
-            if transaction.productID == SubscriptionProductID.lifetime {
-                hasLifetime = true
-                continue
-            }
-
-            // Une transaction explicitement « upgraded » a été remplacée par une autre.
-            if transaction.isUpgraded { continue }
-
-            // Si la transaction a déjà expiré (Apple peut continuer à la lister
-            // brièvement), on la marque mais elle ne déverrouille pas l'app.
-            if let expirationDate = transaction.expirationDate,
-               expirationDate < Date() {
-                if bestEntitlement == .none {
-                    bestEntitlement = .expired
-                    bestProductID = transaction.productID
-                    bestExpiration = expirationDate
-                }
-                continue
-            }
-
-            // Trial vs paid : offer.type == .introductory ⇒ free trial Apple.
-            // (offerType deprecated iOS 17.2 — utiliser offer.type qui requiert iOS 17.2+).
-            let isTrial: Bool
-            if #available(iOS 17.2, *) {
-                isTrial = (transaction.offer?.type == .introductory)
-            } else {
-                isTrial = (transaction.offerType == .introductory)
-            }
-            let candidate: SubscriptionEntitlement = isTrial ? .trial : .active
-
-            // .active a priorité sur .trial qui a priorité sur tout le reste.
-            let candidateRank = rank(of: candidate)
-            let currentRank = rank(of: bestEntitlement)
-            if candidateRank > currentRank {
-                bestEntitlement = candidate
-                bestProductID = transaction.productID
-                bestExpiration = transaction.expirationDate
-            }
-        }
-
-        // Achat « à vie » : prioritaire sur tout abonnement (accès permanent,
-        // sans date d'expiration). Appliqué après la boucle pour écraser un
-        // éventuel abonnement actif résolu en parallèle.
-        if hasLifetime {
-            bestEntitlement = .active
-            bestProductID = SubscriptionProductID.lifetime
-            bestExpiration = nil
-        }
-
-        // Essai gratuit app-managé : si StoreKit ne déverrouille pas (aucun
-        // abonnement Apple actif ou intro en cours) mais que l'essai local est
-        // encore valide, on force l'entitlement effectif à .trial. Un vrai
-        // abonnement Apple (.active) ou une intro Apple (.trial) garde toujours
-        // la priorité — on ne downgrade jamais un abonné. L'expiration portée
-        // est alors la fin de l'essai local (affichée dans Réglages).
-        let storeKitUnlocks = (bestEntitlement == .active || bestEntitlement == .trial)
-        if !storeKitUnlocks, TrialStore.isTrialActive {
-            bestEntitlement = .trial
-            bestProductID = nil
-            bestExpiration = TrialStore.trialEndDate
-            localTrialEndDate = TrialStore.trialEndDate
-        } else {
-            localTrialEndDate = nil
-        }
-
-        // Planifie le réveil à l'instant exact de l'expiration de l'essai pour
-        // faire apparaître le paywall sans attendre un relaunch ou un foreground.
-        scheduleTrialExpiryCheck(at: localTrialEndDate)
-
-        let newSnapshot = SubscriptionSnapshot(
-            entitlement: bestEntitlement,
-            productID: bestProductID,
-            expirationDate: bestExpiration,
-            updatedAt: Date()
-        )
-
+        let newSnapshot = Self.selfBuiltUnlockedSnapshot
         if newSnapshot != snapshot {
             snapshot = newSnapshot
         }
 
         // Persistance App Group : critique pour gater l'extension FileProvider.
-        // Erreur d'écriture n'est pas bloquante côté UX (snapshot in-memory
-        // suffit pour l'app principale).
         do {
             try AppGroup.writeSubscription(newSnapshot)
         } catch {
-            // Log silencieux pour ne pas spammer la UI.
             #if DEBUG
             print("[SubscriptionService] writeSubscription failed: \(error)")
             #endif
