@@ -2,11 +2,16 @@ name: Build Unsigned iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub Actions macOS runner label'
+        required: false
+        default: 'macos-26-intel'
 
 jobs:
   build-ipa:
     name: Build Rclone GUI (Unsigned iOS IPA)
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 90
 
     env:
