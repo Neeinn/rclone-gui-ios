@@ -37,8 +37,73 @@ import Foundation
 import FileProvider
 import CryptoKit
 
+enum AppGroupResolver {
+    static let fallbackID = "group.com.rougetet.rclone-gui"
+
+    static var currentGroupID: String {
+        // 1. 优先读取 SideStore / AltStore 重签时注入的真实 App Group
+        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = altGroups.first, !first.isEmpty {
+            return first
+        }
+        // 2. 兜底解析自身 embedded.mobileprovision 里实际签出的 App Group（兼容扩展进程）
+        if let entitlements = provisioningEntitlements(),
+           let groups = entitlements["com.apple.security.application-groups"] as? [String],
+           let first = groups.first, !first.isEmpty {
+            return first
+        }
+        // 3. 扩展进程额外兜底：读取宿主 App Info.plist 的 ALTAppGroups 或 NSExtensionFileProviderDocumentGroup
+        let hostAppURL = Bundle.main.bundleURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        if let hostBundle = Bundle(url: hostAppURL),
+           let altGroups = hostBundle.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = altGroups.first, !first.isEmpty {
+            return first
+        }
+        if let ext = Bundle.main.object(forInfoDictionaryKey: "NSExtension") as? [String: Any],
+           let docGroup = ext["NSExtensionFileProviderDocumentGroup"] as? String,
+           !docGroup.isEmpty {
+            return docGroup
+        }
+        return fallbackID
+    }
+
+    static var provisionedKeychainAccessGroup: String? {
+        guard let entitlements = provisioningEntitlements(),
+              let groups = entitlements["keychain-access-groups"] as? [String],
+              let first = groups.first,
+              !first.isEmpty,
+              !first.hasPrefix("."),
+              !first.contains("$("),
+              !first.hasSuffix(".*") else {
+            return nil
+        }
+        return first
+    }
+
+    private static func provisioningEntitlements() -> [String: Any]? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let raw = String(data: data, encoding: .isoLatin1),
+              let start = raw.range(of: "<?xml"),
+              let end = raw.range(of: "</plist>") else {
+            return nil
+        }
+        let plistString = String(raw[start.lowerBound..<end.upperBound])
+        guard let plistData = plistString.data(using: .utf8),
+              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any] else {
+            return nil
+        }
+        return entitlements
+    }
+}
+
 public enum FileProviderBridge {
-    public static let appGroupIdentifier = "group.com.rougetet.rclone-gui"
+    public static var appGroupIdentifier: String {
+        AppGroupResolver.currentGroupID
+    }
 
     /// Redacts a potentially-sensitive identifier (remote name, user path) before
     /// writing it to the App Group diagnostics log. Keeps a short prefix and a
@@ -74,12 +139,13 @@ public enum FileProviderBridge {
     }
 
     public static var keychainAccessGroup: String? {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "RcloneKeychainAccessGroup") as? String,
-              !value.isEmpty,
-              !value.contains("$(") else {
-            return nil
+        if let value = Bundle.main.object(forInfoDictionaryKey: "RcloneKeychainAccessGroup") as? String,
+           !value.isEmpty,
+           !value.hasPrefix("."),
+           !value.contains("$(") {
+            return value
         }
-        return value
+        return AppGroupResolver.provisionedKeychainAccessGroup
     }
 
     public static var manifestURL: URL {
@@ -223,21 +289,9 @@ public enum FileProviderBridge {
         return snapshot
     }
 
-    /// Vérifie que l'abonnement est actif. Jette
-    /// NSFileProviderError.notAuthenticated sinon (Fichiers.app affiche
-    /// alors un message demandant de réactiver l'accès dans l'app).
+    /// Self-built MPL-2.0 unlock: always active for FileProvider extension.
     public static func ensureSubscriptionActive() throws {
-        if let snapshot = readSubscriptionSnapshot(), snapshot.isUnlocked {
-            return
-        }
-        appendDiagnostic("subscription gate: access denied (no active entitlement)")
-        throw NSError(
-            domain: NSFileProviderErrorDomain,
-            code: NSFileProviderError.notAuthenticated.rawValue,
-            userInfo: [
-                NSLocalizedDescriptionKey: "Abonnement Rclone GUI requis. Ouvrez l'app pour souscrire ou restaurer un achat."
-            ]
-        )
+        return
     }
 
     public static let notificationFetchRequest = "com.rougetet.rclone-gui.fp.fetch-request"

@@ -15,20 +15,71 @@
 
 import Foundation
 
+public enum AppGroupResolver {
+    public nonisolated static let fallbackID = "group.com.rougetet.rclone-gui"
+
+    public nonisolated static var currentGroupID: String {
+        // 1. 优先读取 SideStore / AltStore 重签时注入的真实 App Group
+        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = altGroups.first, !first.isEmpty {
+            return first
+        }
+        // 2. 兜底解析自身 embedded.mobileprovision 里实际签出的 App Group（兼容扩展进程）
+        if let entitlements = provisioningEntitlements(),
+           let groups = entitlements["com.apple.security.application-groups"] as? [String],
+           let first = groups.first, !first.isEmpty {
+            return first
+        }
+        return fallbackID
+    }
+
+    public nonisolated static var provisionedKeychainAccessGroup: String? {
+        guard let entitlements = provisioningEntitlements(),
+              let groups = entitlements["keychain-access-groups"] as? [String],
+              let first = groups.first,
+              !first.isEmpty,
+              !first.hasPrefix("."),
+              !first.contains("$("),
+              !first.hasSuffix(".*") else {
+            return nil
+        }
+        return first
+    }
+
+    private nonisolated static func provisioningEntitlements() -> [String: Any]? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let raw = String(data: data, encoding: .isoLatin1),
+              let start = raw.range(of: "<?xml"),
+              let end = raw.range(of: "</plist>") else {
+            return nil
+        }
+        let plistString = String(raw[start.lowerBound..<end.upperBound])
+        guard let plistData = plistString.data(using: .utf8),
+              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any] else {
+            return nil
+        }
+        return entitlements
+    }
+}
+
 public enum AppGroup {
-    /// Shared App Group identifier. Update both this constant and the
-    /// `com.apple.security.application-groups` entitlement together.
-    public nonisolated static let identifier = "group.com.rougetet.rclone-gui"
+    /// Shared App Group identifier resolved dynamically at runtime so
+    /// sideloaded builds (SideStore / AltStore) match the resigned App Group.
+    public nonisolated static var identifier: String {
+        AppGroupResolver.currentGroupID
+    }
 
     /// Keychain access group for credentials shared between app and extension.
     public nonisolated static var keychainAccessGroup: String? {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "RcloneKeychainAccessGroup") as? String,
-              !value.isEmpty,
-              !value.hasPrefix("."),
-              !value.contains("$(") else {
-            return nil
+        if let value = Bundle.main.object(forInfoDictionaryKey: "RcloneKeychainAccessGroup") as? String,
+           !value.isEmpty,
+           !value.hasPrefix("."),
+           !value.contains("$(") {
+            return value
         }
-        return value
+        return AppGroupResolver.provisionedKeychainAccessGroup
     }
 
     /// URL of the App Group container.

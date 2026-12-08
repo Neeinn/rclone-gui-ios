@@ -349,10 +349,16 @@ actor RcloneProviderClient {
 
     private func fetchMasterKeyData() throws -> Data {
         if let sharedGroup = FileProviderBridge.keychainAccessGroup,
-           let data = try fetchMasterKeyData(accessGroup: sharedGroup) {
+           let data = try? fetchMasterKeyData(accessGroup: sharedGroup) {
             return data
         }
-        if let data = try fetchMasterKeyData(accessGroup: nil) {
+        if let data = try? fetchMasterKeyData(accessGroup: nil) {
+            return data
+        }
+        let sharedKeyFile = FileProviderBridge.containerURL.appending(path: ".fp-master.key")
+        if FileManager.default.fileExists(atPath: sharedKeyFile.path),
+           let data = try? Data(contentsOf: sharedKeyFile),
+           !data.isEmpty {
             return data
         }
         throw providerError("Cle Keychain rclone introuvable. Ouvrez Rclone GUI une fois, puis relancez Files.")

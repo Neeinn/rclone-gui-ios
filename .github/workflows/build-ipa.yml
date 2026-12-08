@@ -115,6 +115,53 @@ jobs:
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
+          SIGNED_APP="build/ipa/Payload/$(basename "$APP_PATH")"
+
+          # Embed clean ad-hoc App Group entitlements into the app and extensions
+          # so SideStore / AltStore recognizes com.apple.security.application-groups
+          # and registers a shared App Group for both main app and FileProvider.
+          cat > build/appgroup.entitlements <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.application-groups</key>
+            <array>
+              <string>group.com.rougetet.rclone-gui</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
+
+          echo "=== Embedding ad-hoc signatures & App Group entitlements ==="
+          if [ -d "$SIGNED_APP/Frameworks" ]; then
+            for fw in "$SIGNED_APP/Frameworks"/*.framework; do
+              [ -d "$fw" ] || continue
+              codesign --force --sign - "$fw"
+            done
+          fi
+          if [ -d "$SIGNED_APP/PlugIns" ]; then
+            for ext in "$SIGNED_APP/PlugIns"/*.appex; do
+              [ -d "$ext" ] || continue
+              case "$(basename "$ext")" in
+                RcloneFileProvider.appex|RclonePhotoSyncActivityExtension.appex)
+                  codesign --force --sign - --entitlements build/appgroup.entitlements "$ext"
+                  ;;
+                *)
+                  codesign --force --sign - "$ext"
+                  ;;
+              esac
+            done
+          fi
+          codesign --force --sign - --entitlements build/appgroup.entitlements "$SIGNED_APP"
+
+          echo "=== Verify embedded entitlements (Main App) ==="
+          codesign -d --entitlements :- "$SIGNED_APP"
+          if [ -d "$SIGNED_APP/PlugIns/RcloneFileProvider.appex" ]; then
+            echo "=== Verify embedded entitlements (RcloneFileProvider.appex) ==="
+            codesign -d --entitlements :- "$SIGNED_APP/PlugIns/RcloneFileProvider.appex"
+          fi
+
           (cd build/ipa && zip -qr "../RcloneGUI-unsigned.ipa" Payload)
           ls -lh build/RcloneGUI-unsigned.ipa
           shasum -a 256 build/RcloneGUI-unsigned.ipa

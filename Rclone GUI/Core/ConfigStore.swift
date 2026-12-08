@@ -68,7 +68,9 @@ public actor ConfigStore {
     /// Copies an existing legacy app-only key into the shared Keychain group
     /// used by the FileProvider extension. Safe to call on every launch.
     public func migrateMasterKeyToSharedAccessGroupIfNeeded() async throws {
-        _ = try fetchMasterKeyData()
+        if let data = try fetchMasterKeyData() {
+            mirrorMasterKeyToSharedContainerIfProvisioned(data)
+        }
     }
 
     /// Decrypt the stored conf and write it as plaintext to a temporary
@@ -210,13 +212,29 @@ public actor ConfigStore {
 
     // MARK: - Master key (Keychain)
 
+    private var sharedGroupKeyFallbackURL: URL {
+        AppGroup.containerURL.appending(path: ".fp-master.key")
+    }
+
+    private func mirrorMasterKeyToSharedContainerIfProvisioned(_ raw: Data) {
+        guard AppGroup.isAppGroupProvisioned else { return }
+        let url = sharedGroupKeyFallbackURL
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try? raw.write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
     private func loadOrCreateMasterKey() throws -> SymmetricKey {
         if let data = try fetchMasterKeyData() {
+            mirrorMasterKeyToSharedContainerIfProvisioned(data)
             return SymmetricKey(data: data)
         }
         let key = SymmetricKey(size: .bits256)
         let raw = key.withUnsafeBytes { Data($0) }
         try storeMasterKeyData(raw)
+        mirrorMasterKeyToSharedContainerIfProvisioned(raw)
         return key
     }
 
@@ -289,6 +307,7 @@ public actor ConfigStore {
     }
 
     private func deleteMasterKey() throws {
+        try? FileManager.default.removeItem(at: sharedGroupKeyFallbackURL)
         var statuses: [OSStatus] = []
         statuses.append(SecItemDelete(baseKeychainQuery(accessGroup: AppGroup.keychainAccessGroup) as CFDictionary))
         statuses.append(SecItemDelete(baseKeychainQuery(accessGroup: nil) as CFDictionary))

@@ -39,6 +39,32 @@ struct PhotoSyncStatusEntry: TimelineEntry {
     let remoteLabel: String
 }
 
+private enum AppGroupResolver {
+    static let fallbackID = "group.com.rougetet.rclone-gui"
+
+    static var currentGroupID: String {
+        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = altGroups.first, !first.isEmpty {
+            return first
+        }
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: url),
+           let raw = String(data: data, encoding: .isoLatin1),
+           let start = raw.range(of: "<?xml"),
+           let end = raw.range(of: "</plist>") {
+            let plistString = String(raw[start.lowerBound..<end.upperBound])
+            if let plistData = plistString.data(using: .utf8),
+               let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+               let entitlements = plist["Entitlements"] as? [String: Any],
+               let groups = entitlements["com.apple.security.application-groups"] as? [String],
+               let first = groups.first, !first.isEmpty {
+                return first
+            }
+        }
+        return fallbackID
+    }
+}
+
 struct PhotoSyncStatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> PhotoSyncStatusEntry {
         PhotoSyncStatusEntry(
@@ -64,11 +90,9 @@ struct PhotoSyncStatusProvider: TimelineProvider {
     }
 
     /// Lit le snapshot publié par le main app dans le App Group. Doit
-    /// rester synchronisé avec `PhotoSyncWidgetSnapshot` (mêmes clés
-    /// JSON). Hardcodé sur `group.com.rougetet.rclone-gui` — le widget
-    /// extension n'importe pas AppGroup.swift.
+    /// rester synchronisé avec `PhotoSyncWidgetSnapshot` (mêmes clés JSON).
     private func readSnapshot() -> PhotoSyncStatusEntry? {
-        guard let defaults = UserDefaults(suiteName: "group.com.rougetet.rclone-gui"),
+        guard let defaults = UserDefaults(suiteName: AppGroupResolver.currentGroupID),
               let data = defaults.data(forKey: "photosync.widgetSnapshot"),
               let snap = try? JSONDecoder().decode(PhotoSyncWidgetSnapshot.self, from: data) else {
             return nil
