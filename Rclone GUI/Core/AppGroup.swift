@@ -24,6 +24,7 @@ public enum AppGroup {
     public nonisolated static var keychainAccessGroup: String? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: "RcloneKeychainAccessGroup") as? String,
               !value.isEmpty,
+              !value.hasPrefix("."),
               !value.contains("$(") else {
             return nil
         }

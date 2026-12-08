@@ -55,7 +55,15 @@ jobs:
         with:
           go-version: '1.26'
 
+      - name: Cache RcloneKit.xcframework
+        id: cache-rclonekit
+        uses: actions/cache@v4
+        with:
+          path: Frameworks/RcloneKit.xcframework
+          key: rclonekit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-rclone.sh', 'scripts/rclone-bridge/go.sum', 'scripts/rclone-bridge/bridge.go') }}
+
       - name: Build RcloneKit.xcframework (gomobile)
+        if: steps.cache-rclonekit.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           chmod +x scripts/build-rclone.sh

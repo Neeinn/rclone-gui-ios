@@ -222,11 +222,11 @@ public actor ConfigStore {
 
     private func fetchMasterKeyData() throws -> Data? {
         if let sharedGroup = AppGroup.keychainAccessGroup {
-            if let shared = try fetchMasterKeyData(accessGroup: sharedGroup) {
+            if let shared = try? fetchMasterKeyData(accessGroup: sharedGroup) {
                 return shared
             }
             if let legacy = try fetchMasterKeyData(accessGroup: nil) {
-                try storeMasterKeyData(legacy, accessGroup: sharedGroup)
+                try? storeMasterKeyData(legacy, accessGroup: sharedGroup)
                 return legacy
             }
             return nil

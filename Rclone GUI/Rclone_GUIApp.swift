@@ -36,17 +36,18 @@ struct Rclone_GUIApp: App {
             SavedLocation.self,
         ])
         // Local-only store: explicitly opt out of SwiftData/CloudKit auto-sync.
-        // The app declares the iCloud entitlement (for future iCloud Drive
-        // document support, PRD Phase D+) but our @Model entities use unique
-        // constraints and non-optional fields that CloudKit rejects. Without
-        // .none here, SwiftData detects the entitlement and tries to mirror
-        // every entity through CloudKit, crashing at container init.
+        // Fall back to the app's own sandbox container when the shared App Group
+        // isn't provisioned (e.g. SideStore / AltStore / free Apple ID builds),
+        // preventing a launch-time ModelContainer fatalError.
+        let groupContainer: ModelConfiguration.GroupContainer = AppGroup.isAppGroupProvisioned
+            ? .identifier(AppGroup.identifier)
+            : .none
         let modelConfiguration = ModelConfiguration(
             "RcloneGUI",
             schema: schema,
             isStoredInMemoryOnly: false,
             allowsSave: true,
-            groupContainer: .identifier(AppGroup.identifier),
+            groupContainer: groupContainer,
             cloudKitDatabase: .none
         )
 
@@ -64,7 +65,18 @@ struct Rclone_GUIApp: App {
             do {
                 return try ModelContainer(for: schema, configurations: [modelConfiguration])
             } catch {
-                fatalError("Could not create ModelContainer: \(error)")
+                let fallbackConfig = ModelConfiguration(
+                    "RcloneGUI",
+                    schema: schema,
+                    url: AppGroup.swiftDataStoreURL,
+                    allowsSave: true,
+                    cloudKitDatabase: .none
+                )
+                do {
+                    return try ModelContainer(for: schema, configurations: [fallbackConfig])
+                } catch {
+                    fatalError("Could not create ModelContainer: \(error)")
+                }
             }
         }
     }()
